@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "migrationguard"
+version = "0.1.0"
+description = "Catch risky PostgreSQL migrations before they hit production, with rule checks and an optional AI review."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "anthropic>=2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+migrationguard = "migrationguard.cli:main"
+
+[tool.setuptools]
+packages = ["migrationguard"]
+
+[tool.setuptools.package-data]
+migrationguard = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

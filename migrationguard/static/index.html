@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MigrationGuard: review PostgreSQL migrations</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>">
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1a1d23; --muted: #5f6774; --border: #e2e5ea;
+    --accent: #2f5fd0; --accent-hover: #254ca8;
+    --high: #c62828; --high-bg: #fdecec; --medium: #b45f06; --medium-bg: #fff4e5;
+    --low: #3d5a80; --low-bg: #eaf0f7; --safe: #1e7a3c; --safe-bg: #e7f5ec;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 28px 32px 8px; max-width: 1280px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 26px; letter-spacing: -0.02em; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  header a { color: var(--accent); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; padding: 16px 32px 40px; max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px 32px; } header { padding: 20px 16px 4px; } }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; min-width: 0; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .toolbar .label { font-size: 13px; color: var(--muted); margin-right: 2px; }
+  .chip { border: 1px solid var(--border); background: var(--bg); border-radius: 999px; padding: 4px 12px; font-size: 13px; cursor: pointer; color: var(--text); }
+  .chip:hover { border-color: var(--accent); color: var(--accent); }
+  textarea { width: 100%; min-height: 420px; resize: vertical; font: 13.5px/1.55 var(--mono); padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: #fbfbfc; color: var(--text); tab-size: 4; }
+  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+  .toggle { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); cursor: pointer; }
+  .toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
+  .toggle.disabled { opacity: .55; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 10px 20px; font-size: 15px; font-weight: 600; cursor: pointer; }
+  button.primary:hover { background: var(--accent-hover); }
+  button.primary:disabled { opacity: .6; cursor: progress; }
+  .hint { font-size: 12.5px; color: var(--muted); margin-top: 8px; }
+  kbd { font: 11px var(--mono); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: #fff; }
+
+  .empty { color: var(--muted); text-align: center; padding: 80px 20px; }
+  .empty .big { font-size: 40px; }
+  .summary { display: flex; align-items: center; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); margin-bottom: 14px; }
+  .verdict { font-weight: 700; font-size: 15px; padding: 6px 14px; border-radius: 8px; text-transform: uppercase; letter-spacing: .04em; }
+  .verdict.dangerous { background: var(--high-bg); color: var(--high); }
+  .verdict.review { background: var(--medium-bg); color: var(--medium); }
+  .verdict.safe { background: var(--safe-bg); color: var(--safe); }
+  .score { font-size: 13px; color: var(--muted); }
+  .score b { font-size: 22px; color: var(--text); font-variant-numeric: tabular-nums; }
+  .counts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill { font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 10px; text-transform: uppercase; letter-spacing: .03em; }
+  .pill.high { background: var(--high-bg); color: var(--high); }
+  .pill.medium { background: var(--medium-bg); color: var(--medium); }
+  .pill.low { background: var(--low-bg); color: var(--low); }
+
+  .finding { border: 1px solid var(--border); border-left: 4px solid; border-radius: 8px; padding: 12px 14px; margin-bottom: 10px; }
+  .finding.high { border-left-color: var(--high); }
+  .finding.medium { border-left-color: var(--medium); }
+  .finding.low { border-left-color: var(--low); }
+  .finding .head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .finding h3 { margin: 0; font-size: 15px; }
+  .finding .where { font-size: 12px; color: var(--muted); margin-left: auto; white-space: nowrap; }
+  .finding p { margin: 6px 0 0; font-size: 14px; }
+  .finding .fix { background: var(--safe-bg); border-radius: 6px; padding: 6px 10px; margin-top: 8px; font-size: 13.5px; }
+  .finding .fix b { color: var(--safe); }
+  details { margin-top: 8px; font-size: 13px; }
+  summary { cursor: pointer; color: var(--muted); }
+  pre { background: #f2f4f7; border-radius: 6px; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.5 var(--mono); margin: 6px 0 0; white-space: pre; }
+  code { font-family: var(--mono); font-size: .92em; background: #f2f4f7; padding: 1px 4px; border-radius: 4px; }
+  pre code { background: none; padding: 0; }
+
+  .ai { margin-top: 18px; border: 1px solid #d9e2f6; background: #f7f9fe; border-radius: 10px; padding: 14px 16px; }
+  .ai h2 { margin: 0 0 6px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .ai .body h1, .ai .body h2, .ai .body h3, .ai .body h4 { font-size: 15px; margin: 14px 0 4px; }
+  .ai .body p { margin: 6px 0; }
+  .ai .body ul, .ai .body ol { margin: 6px 0; padding-left: 22px; }
+  .ai .body li { margin: 3px 0; }
+  .ai .error { color: var(--medium); font-size: 14px; }
+  .spinner { width: 14px; height: 14px; border: 2px solid #c7d3ef; border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .all-clear { text-align: center; padding: 30px 10px; color: var(--safe); }
+  footer { text-align: center; color: var(--muted); font-size: 13px; padding: 0 16px 28px; }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛡️ MigrationGuard</h1>
+  <p>Paste a PostgreSQL migration and find out what will lock, break, or lose data <em>before</em> it runs in production.</p>
+</header>
+
+<main>
+  <section class="panel">
+    <div class="toolbar">
+      <span class="label">Try an example:</span>
+      <button class="chip" data-example="risky">Risky deploy</button>
+      <button class="chip" data-example="safe">Safe version</button>
+      <button class="chip" data-example="rename">Rename &amp; retype</button>
+    </div>
+    <textarea id="sql" spellcheck="false" placeholder="-- Paste your migration here&#10;ALTER TABLE orders ADD COLUMN status text NOT NULL;"></textarea>
+    <div class="actions">
+      <label class="toggle" id="ai-toggle" title="">
+        <input type="checkbox" id="ai"> Add an AI review from Claude
+      </label>
+      <button class="primary" id="run">Review migration</button>
+    </div>
+    <div class="hint">Shortcut: <kbd>Ctrl</kbd> + <kbd>Enter</kbd>. Rule checks run instantly. The AI review takes a few extra seconds.</div>
+  </section>
+
+  <section class="panel" id="results" aria-live="polite">
+    <div class="empty"><div class="big">🔍</div>Results show up here.<br>Pick an example to see it in action.</div>
+  </section>
+</main>
+
+<footer>
+  Built with FastAPI and Claude · <a href="/docs">API docs</a> · <a href="https://github.com/MightJason/migrationguard">Source on GitHub</a>
+</footer>
+
+<script>
+const EXAMPLES = {
+  risky: `-- 2026_12_01_add_order_status.sql
+ALTER TABLE orders ADD COLUMN status text NOT NULL;
+ALTER TABLE orders ADD COLUMN public_id uuid DEFAULT gen_random_uuid();
+
+CREATE INDEX idx_orders_customer ON orders (customer_id);
+
+ALTER TABLE orders
+  ADD CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id) REFERENCES customers (id);
+
+UPDATE orders SET status = 'pending';
+
+ALTER TABLE customers DROP COLUMN legacy_notes;
+`,
+  safe: `-- Same change, done safely
+SET lock_timeout = '5s';
+
+ALTER TABLE orders ADD COLUMN status text DEFAULT 'pending';
+ALTER TABLE orders ADD COLUMN public_id uuid;
+
+ALTER TABLE orders
+  ADD CONSTRAINT fk_orders_customer FOREIGN KEY (customer_id)
+  REFERENCES customers (id) NOT VALID;
+ALTER TABLE orders VALIDATE CONSTRAINT fk_orders_customer;
+
+-- run outside a transaction
+CREATE INDEX CONCURRENTLY idx_orders_customer ON orders (customer_id);
+
+-- new tables are empty, so these are fine
+CREATE TABLE order_events (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  order_id bigint NOT NULL REFERENCES orders (id),
+  kind text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_order_events_order ON order_events (order_id);
+`,
+  rename: `BEGIN;
+ALTER TABLE users RENAME COLUMN username TO handle;
+ALTER TABLE users ALTER COLUMN age TYPE bigint;
+ALTER TABLE users ALTER COLUMN email SET NOT NULL;
+CREATE INDEX CONCURRENTLY idx_users_handle ON users (handle);
+COMMIT;
+`,
+};
+
+const $ = (id) => document.getElementById(id);
+const sqlBox = $("sql"), runBtn = $("run"), aiBox = $("ai"), results = $("results");
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// Small, safe Markdown renderer: escapes everything first, then adds formatting.
+function markdown(md) {
+  const blocks = [];
+  md = md.replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, code) => {
+    blocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  const inline = (t) => esc(t)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<em>$2</em>");
+  let html = "", list = null;
+  const closeList = () => { if (list) { html += `</${list}>`; list = null; } };
+  for (const line of md.split("\n")) {
+    let m;
+    if ((m = line.match(/^\u0000(\d+)\u0000$/))) { closeList(); html += blocks[+m[1]]; }
+    else if ((m = line.match(/^(#{1,4})\s+(.*)/))) { closeList(); html += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; }
+    else if ((m = line.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { closeList(); html += "<ul>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; }
+    else if ((m = line.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { closeList(); html += "<ol>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; }
+    else if (line.trim() === "") { closeList(); }
+    else { closeList(); html += `<p>${inline(line)}</p>`; }
+  }
+  closeList();
+  return html.replace(/\u0000(\d+)\u0000/g, (_, i) => blocks[+i]);
+}
+
+function renderFindings(data) {
+  const verdictText = { dangerous: "Dangerous", review: "Needs review", safe: "Looks safe" }[data.verdict];
+  const counts = ["high", "medium", "low"]
+    .filter((s) => data.counts[s])
+    .map((s) => `<span class="pill ${s}">${data.counts[s]} ${s}</span>`).join("");
+  let html = `
+    <div class="summary">
+      <span class="verdict ${data.verdict}">${verdictText}</span>
+      <span class="score">Risk <b>${data.score}</b>/100 · ${data.statement_count} statement${data.statement_count === 1 ? "" : "s"}</span>
+      <span class="counts">${counts}</span>
+    </div>`;
+  if (!data.findings.length) {
+    html += `<div class="all-clear">✅ No risky patterns found. Nice migration.</div>`;
+  }
+  for (const f of data.findings) {
+    html += `
+      <article class="finding ${f.severity}">
+        <div class="head">
+          <span class="pill ${f.severity}">${f.severity}</span>
+          <h3>${esc(f.title)}</h3>
+          <span class="where">Statement ${f.statement} · line ${f.line}</span>
+        </div>
+        <p>${esc(f.message)}</p>
+        <div class="fix"><b>Fix:</b> ${esc(f.fix)}</div>
+        <details><summary>Show SQL · <code>${esc(f.rule)}</code></summary><pre>${esc(f.sql)}</pre></details>
+      </article>`;
+  }
+  return html;
+}
+
+async function run() {
+  const sql = sqlBox.value;
+  if (!sql.trim()) { sqlBox.focus(); return; }
+  const wantAI = aiBox.checked && !aiBox.disabled;
+  runBtn.disabled = true;
+  runBtn.textContent = wantAI ? "Reviewing…" : "Checking…";
+
+  try {
+    // Rule checks first, so results appear immediately.
+    const rules = await post({ sql, ai: false });
+    results.innerHTML = renderFindings(rules) +
+      (wantAI ? `<div class="ai"><h2><span class="spinner"></span> Claude is reviewing…</h2></div>` : "");
+    if (wantAI) {
+      const full = await post({ sql, ai: true });
+      const aiEl = results.querySelector(".ai");
+      aiEl.innerHTML = full.ai_review
+        ? `<h2>🤖 AI review</h2><div class="body">${markdown(full.ai_review)}</div>`
+        : `<h2>🤖 AI review</h2><div class="error">${esc(full.ai_error || "No review returned.")}</div>`;
+    }
+  } catch (err) {
+    results.innerHTML = `<div class="empty"><div class="big">⚠️</div>${esc(err.message)}</div>`;
+  } finally {
+    runBtn.disabled = false;
+    runBtn.textContent = "Review migration";
+  }
+}
+
+async function post(body) {
+  const res = await fetch("/api/review", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail;
+    throw new Error(detail || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+document.querySelectorAll("[data-example]").forEach((btn) =>
+  btn.addEventListener("click", () => { sqlBox.value = EXAMPLES[btn.dataset.example]; run(); }));
+runBtn.addEventListener("click", run);
+sqlBox.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) run(); });
+
+fetch("/api/health").then((r) => r.json()).then((h) => {
+  if (!h.ai_available) {
+    aiBox.disabled = true;
+    $("ai-toggle").classList.add("disabled");
+    $("ai-toggle").title = "No Claude API key on this server. Rule checks still work.";
+  } else {
+    aiBox.checked = true;
+  }
+}).catch(() => {});
+</script>
+</body>
+</html>
