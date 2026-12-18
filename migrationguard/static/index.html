@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MigrationGuard: review PostgreSQL migrations</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛡️</text></svg>">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%232f5fd0'/><text x='16' y='22' text-anchor='middle' font-family='Arial' font-weight='700' font-size='16' fill='white'>MG</text></svg>">
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --text: #1a1d23; --muted: #5f6774; --border: #e2e5ea;
@@ -85,7 +85,7 @@
 </head>
 <body>
 <header>
-  <h1>🛡️ MigrationGuard</h1>
+  <h1>MigrationGuard</h1>
   <p>Paste a PostgreSQL migration and find out what will lock, break, or lose data <em>before</em> it runs in production.</p>
 </header>
 
@@ -108,12 +108,12 @@
   </section>
 
   <section class="panel" id="results" aria-live="polite">
-    <div class="empty"><div class="big">🔍</div>Results show up here.<br>Pick an example to see it in action.</div>
+    <div class="empty">Results show up here. Pick an example to try it.</div>
   </section>
 </main>
 
 <footer>
-  Built with FastAPI and Claude · <a href="/docs">API docs</a> · <a href="https://github.com/MightJason/migrationguard">Source on GitHub</a>
+  Built with FastAPI and Claude. <a href="/docs">API docs</a> | <a href="https://github.com/MightJason/migrationguard">Source on GitHub</a>
 </footer>
 
 <script>
@@ -204,11 +204,11 @@ function renderFindings(data) {
   let html = `
     <div class="summary">
       <span class="verdict ${data.verdict}">${verdictText}</span>
-      <span class="score">Risk <b>${data.score}</b>/100 · ${data.statement_count} statement${data.statement_count === 1 ? "" : "s"}</span>
+      <span class="score">Risk <b>${data.score}</b>/100, ${data.statement_count} statement${data.statement_count === 1 ? "" : "s"}</span>
       <span class="counts">${counts}</span>
     </div>`;
   if (!data.findings.length) {
-    html += `<div class="all-clear">✅ No risky patterns found. Nice migration.</div>`;
+    html += `<div class="all-clear">No risky patterns found.</div>`;
   }
   for (const f of data.findings) {
     html += `
@@ -216,11 +216,11 @@ function renderFindings(data) {
         <div class="head">
           <span class="pill ${f.severity}">${f.severity}</span>
           <h3>${esc(f.title)}</h3>
-          <span class="where">Statement ${f.statement} · line ${f.line}</span>
+          <span class="where">Statement ${f.statement}, line ${f.line}</span>
         </div>
         <p>${esc(f.message)}</p>
         <div class="fix"><b>Fix:</b> ${esc(f.fix)}</div>
-        <details><summary>Show SQL · <code>${esc(f.rule)}</code></summary><pre>${esc(f.sql)}</pre></details>
+        <details><summary>Show SQL (<code>${esc(f.rule)}</code>)</summary><pre>${esc(f.sql)}</pre></details>
       </article>`;
   }
   return html;
@@ -231,22 +231,22 @@ async function run() {
   if (!sql.trim()) { sqlBox.focus(); return; }
   const wantAI = aiBox.checked && !aiBox.disabled;
   runBtn.disabled = true;
-  runBtn.textContent = wantAI ? "Reviewing…" : "Checking…";
+  runBtn.textContent = wantAI ? "Reviewing..." : "Checking...";
 
   try {
     // Rule checks first, so results appear immediately.
     const rules = await post({ sql, ai: false });
     results.innerHTML = renderFindings(rules) +
-      (wantAI ? `<div class="ai"><h2><span class="spinner"></span> Claude is reviewing…</h2></div>` : "");
+      (wantAI ? `<div class="ai"><h2><span class="spinner"></span> Claude is reviewing...</h2></div>` : "");
     if (wantAI) {
       const full = await post({ sql, ai: true });
       const aiEl = results.querySelector(".ai");
       aiEl.innerHTML = full.ai_review
-        ? `<h2>🤖 AI review</h2><div class="body">${markdown(full.ai_review)}</div>`
-        : `<h2>🤖 AI review</h2><div class="error">${esc(full.ai_error || "No review returned.")}</div>`;
+        ? `<h2>AI review</h2><div class="body">${markdown(full.ai_review)}</div>`
+        : `<h2>AI review</h2><div class="error">${esc(full.ai_error || "No review returned.")}</div>`;
     }
   } catch (err) {
-    results.innerHTML = `<div class="empty"><div class="big">⚠️</div>${esc(err.message)}</div>`;
+    results.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
   } finally {
     runBtn.disabled = false;
     runBtn.textContent = "Review migration";

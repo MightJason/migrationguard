@@ -1,140 +1,83 @@
-# 🛡️ MigrationGuard
-
-**Catch risky PostgreSQL migrations before they take down production.**
+# MigrationGuard
 
 [![CI](https://github.com/MightJason/migrationguard/actions/workflows/ci.yml/badge.svg)](https://github.com/MightJason/migrationguard/actions/workflows/ci.yml)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-**[▶ Try the live demo](https://YOUR-APP.onrender.com)**
+A linter for PostgreSQL migrations. You give it a `.sql` migration and it tells you which statements will lock a busy table, fail on existing data, or break the app while it's being deployed. It can also send the migration to Claude for a second opinion.
 
-<!-- Add a screenshot or GIF here: docs/demo.png -->
+I got interested in this during my internship, where a lot of time went into reviewing schema changes by hand. Most of the dangerous patterns are well known (`CREATE INDEX` without `CONCURRENTLY`, adding a `NOT NULL` column with no default, etc.), so a big chunk of the review can be automated.
 
-A migration like this looks harmless:
+## Example
 
-```sql
-ALTER TABLE orders ADD COLUMN status text NOT NULL;
-CREATE INDEX idx_orders_customer ON orders (customer_id);
+```
+$ migrationguard examples/risky.sql
+examples/risky.sql  DANGEROUS  risk 100/100, 6 statements
+  HIGH   line 4    NOT NULL column without a default on orders  [add-not-null-no-default]
+  HIGH   line 7    Index build blocks writes to orders  [index-not-concurrently]
+  HIGH   line 12   UPDATE without WHERE touches every row  [unbounded-update]
+  HIGH   line 14   Dropping column customers.legacy_notes  [drop-column]
+  MEDIUM line 5    New column forces a rewrite of orders  [volatile-default]
+  MEDIUM line 9    Adding a foreign key scans orders  [fk-not-valid]
+  LOW    line 4    No lock_timeout set  [missing-lock-timeout]
 ```
 
-On a large table that serves live traffic, the first line fails outright, and the second blocks every write to `orders` until the index finishes building. MigrationGuard flags both, explains what will happen, and shows the safe way to write each one.
+Every finding also prints an explanation and the safe way to write it. `examples/safe.sql` is the same change done safely, and it passes with no findings.
 
-It works in two layers:
+## What it checks
 
-1. **A rule engine** (fast, deterministic, free) that knows 20+ dangerous PostgreSQL patterns: locks, table rewrites, data loss, and changes that break the running app.
-2. **An optional AI review from Claude** that reads the migration *and* the rule findings, confirms or dismisses each one, catches what the rules missed, and writes a safer version of the migration.
+22 rules in total. The main ones:
 
-## Why two layers?
+- index builds without `CONCURRENTLY`, and `CONCURRENTLY` inside a transaction (which fails)
+- `ADD COLUMN ... NOT NULL` with no default
+- column type changes, and defaults like `gen_random_uuid()` that rewrite the whole table
+- foreign keys and `CHECK` constraints added without `NOT VALID`
+- `SET NOT NULL`, `UNIQUE` / primary key constraints that build an index under a lock
+- `DROP TABLE`, `DROP COLUMN`, `TRUNCATE`, `UPDATE`/`DELETE` without `WHERE`
+- renames (old app servers still use the old name during a deploy)
+- foreign keys with no index, missing `lock_timeout`, 32-bit primary keys
 
-Rules are predictable and run in milliseconds, so they're good for CI gates, but they only know the patterns someone wrote down. An LLM understands intent and context ("this backfill should be batched", "this rename will break the API during deploy"), but it's slower and costs money. Running the rules first and **giving their findings to the model** gives you the best of both: the model starts from concrete evidence instead of guessing, and the tool still works with no API key at all.
+The full list with explanations is in [`analyzer.py`](migrationguard/analyzer.py).
 
-## What it catches
+It keeps some state across the file to avoid false positives. For example, if a table is created earlier in the same migration, it's empty, so none of the locking rules apply to it.
 
-| Severity | Rule | What goes wrong |
-|---|---|---|
-| 🔴 High | `index-not-concurrently` | `CREATE INDEX` blocks all writes while it builds |
-| 🔴 High | `add-not-null-no-default` | Adding a `NOT NULL` column without a default fails on any non-empty table |
-| 🔴 High | `alter-column-type` | Most type changes rewrite the whole table under an exclusive lock |
-| 🔴 High | `drop-column` / `drop-table` / `truncate` | Permanent data loss, and running code breaks |
-| 🔴 High | `unbounded-update` / `unbounded-delete` | Touches every row in a single transaction |
-| 🔴 High | `concurrently-in-transaction` | `CONCURRENTLY` inside `BEGIN` makes the migration fail |
-| 🔴 High | `vacuum-full` / `cluster` | Rewrites the table, blocking reads and writes |
-| 🟠 Medium | `volatile-default` | `gen_random_uuid()`, `serial`, etc. as a default forces a table rewrite |
-| 🟠 Medium | `fk-not-valid` / `check-not-valid` | The constraint scans every row while holding a lock |
-| 🟠 Medium | `set-not-null` | Full table scan under an exclusive lock |
-| 🟠 Medium | `constraint-builds-index` | `UNIQUE`/`PRIMARY KEY` builds an index under lock |
-| 🟠 Medium | `rename` | Old app servers still use the old name during deploy |
-| 🟠 Medium | `drop-index-not-concurrently` / `reindex` | Blocks the table |
-| 🔵 Low | `fk-missing-index` | Foreign key with no index, so joins and parent deletes do full scans |
-| 🔵 Low | `missing-lock-timeout` | An `ALTER` waiting on a lock queues up every other query |
-| 🔵 Low | `int-primary-key` | A 32-bit primary key runs out at about 2.1 billion rows |
+## AI review
 
-It also tracks context across the file, which cuts down on false alarms. For example, tables **created in the same migration** are empty and unused, so lock rules don't apply to them.
+With `ANTHROPIC_API_KEY` set, the `--ai` flag (or the checkbox in the web UI) sends the SQL plus the rule findings to Claude. Claude confirms or dismisses each finding, points out anything the rules missed, and suggests a rewritten migration.
 
-## Quick start
+I run the rules first and pass their output to the model, instead of asking the model to review the SQL cold. The rules are fast, free and deterministic, so they're what CI should rely on. The model is better at context ("this backfill should be batched") but slower and costs money. Without a key, everything except the AI review still works.
+
+## Usage
 
 ```bash
-git clone https://github.com/MightJason/migrationguard
-cd migrationguard
 pip install -e ".[dev]"
+
+migrationguard migrations/*.sql                # exits 1 if anything is high severity
+migrationguard migration.sql --fail-on medium
+migrationguard migration.sql --format json
+migrationguard migration.sql --ai
+
+uvicorn migrationguard.web:app --reload        # web UI at localhost:8000
+pytest
 ```
 
-**Web app:**
-
-```bash
-uvicorn migrationguard.web:app --reload
-# open http://localhost:8000
-```
-
-**CLI:**
-
-```bash
-migrationguard examples/risky.sql
-migrationguard migrations/*.sql --fail-on medium
-migrationguard examples/risky.sql --format json
-```
-
-**AI review** (optional): set `ANTHROPIC_API_KEY`, then tick the box in the web app or pass `--ai` on the CLI.
-
-```bash
-migrationguard examples/risky.sql --ai
-```
-
-## Use it in CI
-
-The CLI exits with status `1` when it finds anything at or above `--fail-on` (default: `high`), so it can block a pull request:
+To use it in CI:
 
 ```yaml
 - run: pip install git+https://github.com/MightJason/migrationguard
-- run: migrationguard db/migrations/*.sql --fail-on high
+- run: migrationguard db/migrations/*.sql
 ```
 
-## API
+## Code layout
 
-| Method | Path | Body | Returns |
-|---|---|---|---|
-| `POST` | `/api/review` | `{"sql": "...", "ai": false}` | verdict, risk score, findings, optional AI review |
-| `GET` | `/api/health` | | status, and whether AI review is configured |
+- `parser.py` splits the file into statements. It handles comments, quoted strings and `$$` function bodies, and blanks out string contents so rules don't match keywords inside data.
+- `analyzer.py` has the rules and the scoring.
+- `cli.py` and `web.py` are the command line and the FastAPI app. The web app rate-limits AI reviews per IP so a public deployment can't run up an API bill.
+- `llm.py` is the Claude call.
 
-Interactive docs at `/docs` (generated by FastAPI).
+## Limitations / TODO
 
-## How it works
-
-```
-migration.sql
-     │
-     ▼
- parser.py      splits statements; handles comments, strings, $$ function bodies
-     │
-     ▼
- analyzer.py    runs the rules statement by statement, tracking file-wide context
-     │          (new tables, transactions, indexes, lock_timeout)
-     ▼
- Report         verdict + 0-100 risk score + findings (each with a fix)
-     │
-     ├──► cli.py   terminal output / JSON / CI exit code
-     └──► web.py   FastAPI JSON API + web UI
-              │
-              └──► llm.py  (optional) Claude reviews the SQL + findings
-```
-
-Some details worth calling out:
-
-- **The parser masks string literals and `$$` bodies** before rules run, so `INSERT ... VALUES ('drop table')` or a function body doesn't trigger false positives.
-- **Every finding has a fix**, not just a warning. The point is to teach the safe pattern.
-- **The public demo has a per-IP rate limit** on AI reviews, so a key on a public URL can't run up a bill.
-- **Tests** cover each rule (it should fire), safe patterns (it shouldn't), the parser's edge cases, the API, the CLI, and the AI path (with a fake client, so tests never call the real API).
-
-## Deploy
-
-The repo includes a [`render.yaml`](render.yaml) for Render's free tier: create a new Blueprint from this repo. To turn on AI review, add `ANTHROPIC_API_KEY` in the dashboard.
-
-## Roadmap
-
-- [ ] GitHub Action that comments findings on the pull request
-- [ ] Parse with a real PostgreSQL grammar (`pglast`) instead of regex
-- [ ] Rules configurable per project (`.migrationguard.toml`)
-- [ ] Read table sizes from a live database to adjust severity
+- The parsing is regex-based. Using a real Postgres parser (`pglast`) would be more robust.
+- It doesn't know table sizes, so it assumes every existing table is big.
+- I'd like to add a GitHub Action that comments findings on the PR.
 
 ## License
 
